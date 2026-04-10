@@ -1,0 +1,259 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+readonly SCRIPT_NAME="$(basename "$0")"
+readonly VERSION="0.0.1"
+readonly DEFAULT_SOURCE="$HOME/Downloads/Outfit/static/Outfit-Bold.ttf"
+readonly DEFAULT_WOW_DIR="/Applications/World of Warcraft/_retail_"
+readonly BAR_WIDTH=20
+readonly FONT_FILES=(
+  "ARIALN.ttf"
+  "FRIENDS.ttf"
+  "FRIZQT__.ttf"
+  "MORPHEUS.ttf"
+  "skurri.ttf"
+)
+
+source_font=""
+wow_dir="$DEFAULT_WOW_DIR"
+dry_run=0
+status_lines_printed=0
+
+if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+  readonly C_RESET=$'\033[0m'
+  readonly C_BOLD=$'\033[1m'
+  readonly C_DIM=$'\033[2m'
+  readonly C_RED=$'\033[31m'
+  readonly C_GREEN=$'\033[32m'
+  readonly C_YELLOW=$'\033[33m'
+  readonly C_BLUE=$'\033[34m'
+  readonly C_MAGENTA=$'\033[35m'
+  readonly C_CYAN=$'\033[36m'
+else
+  readonly C_RESET=""
+  readonly C_BOLD=""
+  readonly C_DIM=""
+  readonly C_RED=""
+  readonly C_GREEN=""
+  readonly C_YELLOW=""
+  readonly C_BLUE=""
+  readonly C_MAGENTA=""
+  readonly C_CYAN=""
+fi
+
+usage() {
+  cat <<EOF
+Usage: $SCRIPT_NAME [options]
+
+Copy one TTF into the World of Warcraft retail Fonts override folder using
+the common custom-font filenames WoW expects.
+
+Options:
+  --source PATH   Source .ttf file to copy
+  --wow-dir PATH  World of Warcraft _retail_ directory
+  --dry-run       Print planned actions without copying
+  -h, --help      Show this help
+
+Defaults:
+  --source  prompted interactively, defaulting to $DEFAULT_SOURCE
+  --wow-dir $DEFAULT_WOW_DIR
+EOF
+}
+
+fail() {
+  printf '%b\n' "${C_RED}Error:${C_RESET} $1" >&2
+  exit 1
+}
+
+log() {
+  printf '%b\n' "$1"
+}
+
+print_banner() {
+  printf '%b\n' "${C_CYAN}${C_BOLD}▌ ▌   ▌ ▌ ▛▀▘     ▐   ▌          ▌      "
+  printf '%b\n' "▌▖▌▞▀▖▌▖▌ ▙▄▞▀▖▛▀▖▜▀  ▌  ▞▀▖▝▀▖▞▀▌▞▀▖▙▀▖"
+  printf '%b\n' "▙▚▌▌ ▌▙▚▌ ▌ ▌ ▌▌ ▌▐ ▖ ▌  ▌ ▌▞▀▌▌ ▌▛▀ ▌  "
+  printf '%b\n' "▘ ▘▝▀ ▘ ▘ ▘ ▝▀ ▘ ▘ ▀  ▀▀▘▝▀ ▝▀▘▝▀▘▝▀▘▘${C_RESET}"
+  printf '%b\n' "${C_MAGENTA}Wow Font Loader version ${VERSION}${C_RESET}"
+  printf '\n'
+}
+
+trim_wrapping_quotes() {
+  local value="$1"
+
+  case "$value" in
+    \"*\")
+      value="${value#\"}"
+      value="${value%\"}"
+      ;;
+    \'*\')
+      value="${value#\'}"
+      value="${value%\'}"
+      ;;
+  esac
+
+  printf '%s' "$value"
+}
+
+expand_home_path() {
+  local value="$1"
+
+  if [[ "$value" == "~/"* ]]; then
+    printf '%s/%s' "$HOME" "${value#~/}"
+    return
+  fi
+
+  printf '%s' "$value"
+}
+
+prompt_for_source_font() {
+  local input
+
+  [[ -t 0 ]] || fail "source font not provided. Use --source PATH when running non-interactively."
+
+  if [[ -t 1 && "${TERM:-}" != "dumb" ]]; then
+    printf '%b' "${C_BOLD}Insert font path:${C_RESET} "
+    printf '\033[s'
+    printf '\n%b' "${C_YELLOW}Warning:${C_RESET} ${C_DIM}Font needs to be in .ttf format for example /Users/your-name/Downloads/YourFont.ttf${C_RESET}"
+    printf '\033[u'
+    IFS= read -r input
+    printf '\033[1B\r\n'
+  else
+    printf '%b' "${C_BOLD}Insert font path:${C_RESET} "
+    IFS= read -r input
+    printf '%b\n' "${C_YELLOW}Warning:${C_RESET} ${C_DIM}Font needs to be in .ttf format for example /Users/your-name/Downloads/YourFont.ttf${C_RESET}"
+  fi
+
+  if [[ -z "$input" ]]; then
+    source_font="$DEFAULT_SOURCE"
+    return
+  fi
+
+  input="$(trim_wrapping_quotes "$input")"
+  source_font="$(expand_home_path "$input")"
+}
+
+progress_bar_line() {
+  local current="$1"
+  local total="$2"
+  local filled empty percent filled_bar empty_bar
+
+  filled=$((current * BAR_WIDTH / total))
+  empty=$((BAR_WIDTH - filled))
+  percent=$((current * 100 / total))
+
+  printf -v filled_bar '%*s' "$filled" ''
+  filled_bar="${filled_bar// /■}"
+  printf -v empty_bar '%*s' "$empty" ''
+  empty_bar="${empty_bar// /□}"
+
+  printf '%b' "${C_CYAN}[${C_GREEN}${filled_bar}${C_DIM}${empty_bar}${C_CYAN}]${C_RESET} ${percent}%"
+}
+
+render_progress() {
+  local current="$1"
+  local total="$2"
+  local status="$3"
+  local bar_line
+
+  bar_line="$(progress_bar_line "$current" "$total")"
+
+  if [[ -t 1 ]]; then
+    printf '\033[%dA' "$((status_lines_printed + 1))"
+    printf '\r\033[2K%b\n' "$bar_line"
+    if ((status_lines_printed > 0)); then
+      printf '\033[%dB' "$status_lines_printed"
+    fi
+    printf '\r\033[2K%b\n' "$status"
+    status_lines_printed=$((status_lines_printed + 1))
+    return
+  fi
+
+  printf '%b\n' "$bar_line"
+  printf '%b\n' "$status"
+}
+
+init_progress() {
+  printf '%b\n' "$(progress_bar_line 0 "${#FONT_FILES[@]}")"
+}
+
+while (($# > 0)); do
+  case "$1" in
+    --source)
+      shift
+      (($# > 0)) || fail "missing value for --source"
+      source_font="$1"
+      ;;
+    --wow-dir)
+      shift
+      (($# > 0)) || fail "missing value for --wow-dir"
+      wow_dir="$1"
+      ;;
+    --dry-run)
+      dry_run=1
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      fail "unknown argument: $1"
+      ;;
+  esac
+  shift
+done
+
+print_banner
+
+if [[ -z "$source_font" ]]; then
+  prompt_for_source_font
+else
+  source_font="$(trim_wrapping_quotes "$source_font")"
+  source_font="$(expand_home_path "$source_font")"
+fi
+
+wow_dir="$(trim_wrapping_quotes "$wow_dir")"
+wow_dir="$(expand_home_path "$wow_dir")"
+
+[[ -f "$source_font" ]] || fail "source font not found: $source_font"
+[[ -d "$wow_dir" ]] || fail "WoW directory not found: $wow_dir"
+source_extension="$(printf '%s' "${source_font##*.}" | tr '[:upper:]' '[:lower:]')"
+[[ "$source_extension" == "ttf" ]] || fail "only .ttf fonts are supported: $source_font"
+
+fonts_dir="$wow_dir/Fonts"
+
+log "${C_DIM}Source:${C_RESET} $source_font"
+log "${C_DIM}Target:${C_RESET} $fonts_dir"
+log ""
+
+if ((dry_run)); then
+  log "${C_YELLOW}Preview mode enabled.${C_RESET} No files will be copied."
+else
+  mkdir -p "$fonts_dir"
+fi
+
+total_steps="${#FONT_FILES[@]}"
+current_step=0
+
+init_progress
+
+for font_file in "${FONT_FILES[@]}"; do
+  current_step=$((current_step + 1))
+  target_path="$fonts_dir/$font_file"
+  if ((dry_run)); then
+    render_progress "$current_step" "$total_steps" "${C_DIM}Preview${C_RESET} ${font_file}"
+  else
+    cp -f "$source_font" "$target_path"
+    render_progress "$current_step" "$total_steps" "${C_GREEN}Copied${C_RESET} ${font_file}"
+  fi
+done
+
+log ""
+
+if ((dry_run)); then
+  log "${C_GREEN}Preview complete.${C_RESET}"
+else
+  log "${C_GREEN}${C_BOLD}Success:${C_RESET} installed ${#FONT_FILES[@]} WoW font override files."
+  log "${C_BLUE}Location:${C_RESET} $fonts_dir"
+  log "${C_DIM}Restart WoW if it was already open.${C_RESET}"
+fi
